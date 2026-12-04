@@ -7,7 +7,13 @@ on:
     paths:
       - resume.tex
       - resume.cls
+      - .github/workflows/compile-and-release.yml
   pull_request:
+    paths:
+      - resume.tex
+      - resume.cls
+      - .github/workflows/compile-and-release.yml
+  workflow_dispatch:
 
 jobs:
   build_latex:
@@ -23,48 +29,62 @@ jobs:
       - name: Install poppler-utils
         run: sudo apt-get update && sudo apt-get install -y poppler-utils
 
-      - name: Create legacy directory
-        run: mkdir -p legacy
-
       - name: Create legacy PDF (if exists)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: |
           if [ -f Lee-Ka-Chun_Resume.pdf ]; then
+            mkdir -p legacy
             cp Lee-Ka-Chun_Resume.pdf "./legacy/Lee-Ka-Chun_Resume_$(date +%d)_$(date +%m)_$(date +%Y).pdf"
           fi
 
       - name: Compile LaTeX document
-        uses: xu-cheng/latex-action@v3
+        uses: xu-cheng/latex-action@v4
         with:
           root_file: resume.tex
+          texlive_version: "2023"
           latexmk_use_xelatex: true
           latexmk_shell_escape: true
           extra_system_packages: |
             msttcorefonts-installer
             fontconfig
+            cabextract
+            curl
           pre_compile: |
-            update-ms-fonts
+            if ! update-ms-fonts; then
+              mkdir -p /usr/share/fonts/msttcorefonts /tmp/msfonts/extracted
+              curl -fsSL -o /tmp/msfonts/times32.exe "https://downloads.sourceforge.net/project/corefonts/the%20fonts/final/times32.exe"
+              cabextract -L -d /tmp/msfonts/extracted /tmp/msfonts/times32.exe
+              mv /tmp/msfonts/extracted/*.ttf /usr/share/fonts/msttcorefonts/
+              rm -rf /tmp/msfonts
+            fi
             fc-cache -fv
-          args: -pdf -interaction=nonstopmode -halt-on-error -jobname=Lee-Ka-Chun_Resume
+            fc-list : family | grep -i "Times New Roman" || { echo "Times New Roman font not found"; exit 1; }
+          args: -file-line-error -halt-on-error -interaction=nonstopmode -jobname=Lee-Ka-Chun_Resume
 
       - name: Convert PDF to PNG
-        run: pdftoppm -png -singlefile -r 300 Lee-Ka-Chun_Resume.pdf Lee-Ka-Chun_Resume-1
+        run: pdftoppm -png -singlefile -r 300 Lee-Ka-Chun_Resume.pdf Lee-Ka-Chun_Resume
 
-      - name: Rename PNG file
-        run: |
-          if [ -f Lee-Ka-Chun_Resume.png ]; then
-            rm Lee-Ka-Chun_Resume.png
-          fi
-          mv Lee-Ka-Chun_Resume-1.png Lee-Ka-Chun_Resume.png
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: resume-build
+          path: |
+            Lee-Ka-Chun_Resume.pdf
+            Lee-Ka-Chun_Resume.png
 
       - name: Configure Git
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: |
           git config --global user.name 'Ken Lee'
           git config --global user.email 'leekachun5a16@gmail.com'
 
       - name: Commit and push compiled files
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         run: |
           git add Lee-Ka-Chun_Resume.pdf Lee-Ka-Chun_Resume.png
-          git add legacy/
+          if [ -d legacy ]; then
+            git add legacy/
+          fi
           if git diff --staged --quiet; then
             echo "No changes to commit"
           else
@@ -73,7 +93,7 @@ jobs:
           fi
 
       - name: Create Release
-        if: success()
+        if: success() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
